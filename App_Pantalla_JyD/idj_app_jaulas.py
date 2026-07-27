@@ -594,7 +594,9 @@ class App(tk.Tk):
         if not self.selected_jaula:
             self._set_status("⚠  Selecciona una jaula de la lista →", YELLOW)
             return
-        self.ble.programar(self.selected_jaula["num"])
+        # FIX: se envía el CODIGO completo (ej. "T0602-0001"), no solo el
+        # número, para no perder el prefijo de frota (602 vs 603)
+        self.ble.programar(self.selected_jaula["CODIGO"])
 
     def _on_limpiar_sel(self):
         self.selected_jaula = None
@@ -939,9 +941,11 @@ class App(tk.Tk):
                 self.var_cur_jaula.set("Sin programar")
                 self._set_status("Esclavo sin programar aún", YELLOW)
             else:
-                m = re.match(r"READ:jaula=(\d+)", msg)
+                # FIX: el firmware ahora reporta el código completo con
+                # prefijo real (T0602 o T0603), ya no se reconstruye
+                m = re.match(r"READ:unidad=(\S+)", msg)
                 if m:
-                    self.var_cur_jaula.set(f"T0603-{int(m.group(1)):04d}")
+                    self.var_cur_jaula.set(m.group(1))
                     self._set_status("EEPROM leída correctamente", GREEN)
             return
         if msg.startswith("READ_ERROR:"):

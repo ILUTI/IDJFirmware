@@ -2,6 +2,7 @@
 #include "ble_component.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include <ctype.h>
 
 // Cola declarada en main_programador.c
 extern QueueHandle_t cola_programacion_jaula;
@@ -213,6 +214,20 @@ static void handle_read_event(esp_gatt_if_t gatts_if, esp_ble_gatts_cb_param_t *
 }
 
 // ── Write event handler ───────────────────────────────────────────────────────
+
+// Valida que el código recibido tenga el formato correcto:
+// "T0602-XXXX" o "T0603-XXXX" (10 caracteres, 4 dígitos al final)
+static bool validar_formato_unidad(const char *v) {
+    size_t len = strlen(v);
+    if (len != 10) return false;
+    if (v[5] != '-') return false;
+    if (strncmp(v, "T0602", 5) != 0 && strncmp(v, "T0603", 5) != 0) return false;
+    for (int i = 6; i < 10; i++) {
+        if (!isdigit((unsigned char)v[i])) return false;
+    }
+    return true;
+}
+
 static void handle_write_event(esp_gatt_if_t gatts_if, esp_ble_gatts_cb_param_t *param) {
     ESP_LOGI(BLE_TAG, "WRITE_EVT handle=%d len=%d", param->write.handle, param->write.len);
     ESP_LOG_BUFFER_HEX(BLE_TAG, param->write.value, param->write.len);
@@ -249,19 +264,20 @@ static void handle_write_event(esp_gatt_if_t gatts_if, esp_ble_gatts_cb_param_t 
             ESP_LOGI(BLE_TAG, "WRITE: Jaula → COMANDO LEER EEPROM");
             ble_cmd_leer = true;
         } else {
-            uint16_t num_jaula = (uint16_t)atoi(value);
-            if (num_jaula >= 1 && num_jaula <= 9999) {
-                ESP_LOGI(BLE_TAG, "WRITE: Jaula → #%d", num_jaula);
+            if (validar_formato_unidad(value)) {
+                orden_programar_t orden;
+                memset(&orden, 0, sizeof(orden));
+                strncpy(orden.unidad, value, sizeof(orden.unidad) - 1);
+                ESP_LOGI(BLE_TAG, "WRITE: Jaula → '%s'", orden.unidad);
                 if (cola_programacion_jaula != NULL) {
-                    xQueueSend(cola_programacion_jaula, &num_jaula, 0);
+                    xQueueSend(cola_programacion_jaula, &orden, 0);
                 }
             } else {
-                ESP_LOGE(BLE_TAG, "Número de jaula inválido: '%s' (rango 1-9999)", value);
+                ESP_LOGE(BLE_TAG,
+                    "Código de jaula inválido: '%s' (esperado T0602-XXXX o T0603-XXXX)",
+                    value);
             }
         }
-        break;
-
-    default:
         break;
     }
 }

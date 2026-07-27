@@ -28,6 +28,13 @@
 #define ADV_CONFIG_FLAG         (1 << 0)
 #define SCAN_RSP_CONFIG_FLAG    (1 << 1)
 
+// FIX: la orden de programación ahora transporta el código COMPLETO
+// (ej. "T0602-0001" o "T0603-0050") en vez de solo un número, para no
+// perder el prefijo de frota al escribir en la EEPROM.
+typedef struct {
+    char unidad[12];   // "T0602-0001\0" — máx 11 chars + null
+} orden_programar_t;
+
 // Flag: el reTerminal pidió leer la EEPROM del esclavo
 extern volatile bool ble_cmd_leer;
 
