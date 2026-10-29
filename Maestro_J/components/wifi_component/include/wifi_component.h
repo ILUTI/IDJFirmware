@@ -9,6 +9,7 @@
 #include "esp_wifi.h"
 #include "esp_event.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 
 
 #include "lwip/err.h"
@@ -20,7 +21,10 @@
 #define FACTORY_WIFI_SSID       "GIO"
 #define FACTORY_WIFI_PSWD       "11001100"
 #define MAX_RETRY       5
-#define MAX_RETRY_RESET 45
+// En modo provisionamiento: un intento Wi-Fi cada 30 s y reinicio tras 2 min
+// sin éxito, siempre que no haya un teléfono conectado por BLE
+#define PROV_RETRY_PERIOD_MS    30000
+#define PROV_RETRIES_RESET      4
 
 
 #define WIFI_TAG "WIFI_COMPONENT"

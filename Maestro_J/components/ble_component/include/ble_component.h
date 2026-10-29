@@ -33,6 +33,7 @@ extern volatile bool ble_cmd_leer;
 
 void ble_init();
 void ble_deinit();
+bool ble_client_connected(void);
 void ble_enviar_status(const char *mensaje);
 
 #endif // BLE_COMPONENT_H

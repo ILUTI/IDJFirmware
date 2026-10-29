@@ -4,6 +4,13 @@
 // Adv configuration signal
 static uint8_t adv_config_done=0;
 
+// Hay un teléfono conectado (provisionando)
+static volatile bool client_connected = false;
+
+bool ble_client_connected(void){
+    return client_connected;
+}
+
 // DEVICE UUID TABLE ARRAY
 static uint16_t device_handle_table[DEVICE_IDX_NB];
 
@@ -330,6 +337,7 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
             break;
         case ESP_GATTS_CONNECT_EVT:
             ESP_LOGI(BLE_TAG, "ESP_GATTS_CONNECT_EVT, conn_id = %d", param->connect.conn_id);
+            client_connected = true;
             esp_log_buffer_hex(BLE_TAG, param->connect.remote_bda, 6);
             esp_ble_conn_update_params_t conn_params = {0};
             memcpy(conn_params.bda, param->connect.remote_bda, sizeof(esp_bd_addr_t));
@@ -343,6 +351,7 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
             break;
         case ESP_GATTS_DISCONNECT_EVT:
             ESP_LOGI(BLE_TAG, "ESP_GATTS_DISCONNECT_EVT, reason = 0x%x", param->disconnect.reason);
+            client_connected = false;
             esp_ble_gap_start_advertising(&adv_params);
             break;
         case ESP_GATTS_CREAT_ATTR_TAB_EVT:{
@@ -483,6 +492,8 @@ void ble_deinit(){
         ESP_LOGI(BLE_TAG,"Bluetooth not initialized");
         return;
     }
+
+    client_connected = false;
 
     // Disable Bluedroid
     ret = esp_bluedroid_disable();

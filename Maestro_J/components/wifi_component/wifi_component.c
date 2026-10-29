@@ -10,35 +10,70 @@
 
 static int s_retry_num = 0;
 
+// Modo provisionamiento: BLE activo y Wi-Fi reintentando solo por timer, para
+// no robarle la radio al BLE (el C3 comparte una sola radio por coexistencia)
+static bool s_prov_mode = false;
+static int s_prov_retry_num = 0;
+static esp_timer_handle_t s_prov_timer = NULL;
+
+static void prov_retry_cb(void *arg)
+{
+    if (ble_client_connected()) {
+        // Hay un teléfono provisionando: no escanear Wi-Fi ni reiniciar
+        ESP_LOGI(WIFI_TAG, "BLE client connected, skipping WiFi retry");
+        return;
+    }
+    if (++s_prov_retry_num >= PROV_RETRIES_RESET) {
+        ESP_LOGI(WIFI_TAG, "MAX PROVISIONING RETRIES, RESETING DEVICE...");
+        esp_restart();
+    }
+    ESP_LOGI(WIFI_TAG, "Provisioning retry %d/%d", s_prov_retry_num, PROV_RETRIES_RESET);
+    esp_wifi_connect();
+}
+
+static void enter_prov_mode(void)
+{
+    ESP_LOGI(WIFI_TAG, "MAX RETRY LIMIT REACHED, ENTERING BLE PROVISIONING");
+    s_prov_mode = true;
+    s_prov_retry_num = 0;
+    ble_init();
+    if (s_prov_timer == NULL) {
+        const esp_timer_create_args_t args = {
+            .callback = prov_retry_cb,
+            .name = "prov_retry",
+        };
+        ESP_ERROR_CHECK(esp_timer_create(&args, &s_prov_timer));
+    }
+    esp_timer_start_periodic(s_prov_timer, (uint64_t)PROV_RETRY_PERIOD_MS * 1000);
+}
+
 void event_handler(void* arg, esp_event_base_t event_base,
                                 int32_t event_id, void* event_data)
 {
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
         esp_wifi_connect();
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
+        ESP_LOGI(WIFI_TAG,"connect to the AP fail");
+        if (s_prov_mode) {
+            // El próximo intento lo lanza el timer
+            return;
+        }
         if (s_retry_num < MAX_RETRY) {
             esp_wifi_connect();
             s_retry_num++;
             ESP_LOGI(WIFI_TAG, "Retry to connect to the AP, retry number = %d", s_retry_num);
         } else {
-            //Enable BLE Functionality
-            ESP_LOGI(WIFI_TAG, "MAX RETRY LIMIT REACHE");
-            ble_init();
-            vTaskDelay(pdMS_TO_TICKS(1000));
-            s_retry_num++;
-            esp_wifi_connect();
+            enter_prov_mode();
         }
-        if (s_retry_num >= MAX_RETRY_RESET){
-            ESP_LOGI(WIFI_TAG, "MAX RETRY LIMIT FOR RESET ESP, RESETING DEVICE...");
-            vTaskDelay(pdMS_TO_TICKS(1000));
-            esp_restart();
-        }
-        ESP_LOGI(WIFI_TAG,"connect to the AP fail");
-        
+
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t* event = (ip_event_got_ip_t*) event_data;
         ESP_LOGI(WIFI_TAG, "got ip:" IPSTR, IP2STR(&event->ip_info.ip));
         s_retry_num = 0;
+        if (s_prov_mode) {
+            esp_timer_stop(s_prov_timer);
+            s_prov_mode = false;
+        }
         ble_deinit();
         if(! mqtt_status){
             esp_mqtt_client_reconnect(mqtt_client);
