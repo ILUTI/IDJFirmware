@@ -149,84 +149,150 @@ static const esp_gatts_attr_db_t gatt_db[DEVICE_IDX_NB] =
       
 };
 
+// Escritura larga (prepare write): se acumula hasta el execute write
+static uint8_t  prep_buf[GATTS_DEMO_CHAR_VAL_LEN_MAX];
+static uint16_t prep_len = 0;
+static uint16_t prep_handle = 0;
+
+/// @brief Find the attribute index of a handle (handles depend on the stack, not fixed)
+static int handle_to_idx(uint16_t handle) {
+    for (int i = 0; i < DEVICE_IDX_NB; i++) {
+        if (device_handle_table[i] == handle) return i;
+    }
+    return -1;
+}
+
+static void restart_cb(void *arg) {
+    esp_restart();
+}
+
+/// @brief Restart after a delay so the GATT response reaches the phone first
+static void schedule_restart(void) {
+    static esp_timer_handle_t restart_timer = NULL;
+    if (restart_timer == NULL) {
+        const esp_timer_create_args_t args = {
+            .callback = restart_cb,
+            .name = "ble_restart",
+        };
+        if (esp_timer_create(&args, &restart_timer) != ESP_OK) {
+            esp_restart();
+        }
+    }
+    esp_timer_start_once(restart_timer, 500 * 1000);
+}
+
 /// @brief Read event handler for specifi UUID
 /// @param gatts_if  GATT interface type
 /// @param param GATT server callback parameters
 static void handle_read_event(esp_gatt_if_t gatts_if, esp_ble_gatts_cb_param_t *param) {
         esp_gatt_rsp_t rsp = {0};
-        esp_err_t err;
-        char value[9];
-        switch (param->read.handle - 40)
+        esp_gatt_status_t status = ESP_GATT_OK;
+        char value[GATTS_DEMO_CHAR_VAL_LEN_MAX + 1] = {0};
+        switch (handle_to_idx(param->read.handle))
         {
         case DEVICE_CHAR_VAL_ID:
             ESP_LOGI(BLE_TAG,"READING ID VALUE");
            //Create DEVICE Unique ID, base of the MAC ADDR
             uint8_t mac[6];
             esp_read_mac(mac, ESP_MAC_WIFI_STA);
-            sprintf(value, "%s-%02X%02X", CONFIG_DEVICE_NAME, mac[4], mac[5]);
-            rsp.attr_value.handle = param->read.handle;
-            rsp.attr_value.len = sizeof(value);
-            memcpy(rsp.attr_value.value, value, sizeof(value));
-            esp_ble_gatts_send_response(gatts_if, param->read.conn_id, param->read.trans_id, ESP_GATT_OK, &rsp);
+            snprintf(value, sizeof(value), "%s-%02X%02X", CONFIG_DEVICE_NAME, mac[4], mac[5]);
             break;
         case DEVICE_CHAR_VAL_WIFI_SSID:
             ESP_LOGI(BLE_TAG,"READING WIFI SSID");
-            err = read_str_nvs("wifi_ssid", value, sizeof(value));
-            if (err != ESP_OK){
+            // Sin valor en NVS se responde vacío, nunca se deja al teléfono esperando
+            if (read_str_nvs("wifi_ssid", value, sizeof(value)) != ESP_OK){
                 ESP_LOGE(BLE_TAG, "SOMETHING GO WRONG READING SSID FROM NVS");
-                break;
+                value[0] = '\0';
             }
-            rsp.attr_value.handle = param->read.handle;
-            rsp.attr_value.len = sizeof(value);
-            memcpy(rsp.attr_value.value, value, sizeof(value));
-            esp_ble_gatts_send_response(gatts_if, param->read.conn_id, param->read.trans_id, ESP_GATT_OK, &rsp);
             break;
         case DEVICE_CHAR_VAL_WIFI_PSWD:
             ESP_LOGI(BLE_TAG,"READING WIFI PASSWORD");
-            err = read_str_nvs("wifi_pswd", value, sizeof(value));
-            if (err != ESP_OK){
+            if (read_str_nvs("wifi_pswd", value, sizeof(value)) != ESP_OK){
                 ESP_LOGE(BLE_TAG, "SOMETHING GO WRONG READING PASSWORD FROM NVS");
-                break;
+                value[0] = '\0';
             }
-            rsp.attr_value.handle = param->read.handle;
-            rsp.attr_value.len = sizeof(value);
-            memcpy(rsp.attr_value.value, value, sizeof(value));
-            esp_ble_gatts_send_response(gatts_if, param->read.conn_id, param->read.trans_id, ESP_GATT_OK, &rsp);
             break;
         default:
+            status = ESP_GATT_INVALID_HANDLE;
             break;
         }
-    
+
+        // Lecturas largas: el teléfono pide el resto con offset (Read Blob)
+        size_t len = strlen(value);
+        if (status == ESP_GATT_OK && param->read.offset > len) {
+            status = ESP_GATT_INVALID_OFFSET;
+        }
+        if (status == ESP_GATT_OK) {
+            rsp.attr_value.handle = param->read.handle;
+            rsp.attr_value.offset = param->read.offset;
+            rsp.attr_value.len = len - param->read.offset;
+            memcpy(rsp.attr_value.value, value + param->read.offset, rsp.attr_value.len);
+        }
+        esp_ble_gatts_send_response(gatts_if, param->read.conn_id, param->read.trans_id, status, &rsp);
 }
 
-/// @brief Write event handler for specifi UUID
-/// @param gatts_if  GATT interface type
-/// @param param GATT server callback parameters
-static void handle_write_event(esp_gatt_if_t gatts_if, esp_ble_gatts_cb_param_t *param) {
-
-        ESP_LOGI(BLE_TAG, "WRITE_EVT, handle = %d, value len = %d, value : %s", param->write.handle, param->write.len, param->write.value);
-        esp_log_buffer_hex(BLE_TAG, param->write.value, param->write.len);
-        char value[param->write.len + 1];
-        memcpy(value, param->write.value, param->write.len);
-        value[param->write.len] = '\0';
-        switch (param->write.handle - 40)
+/// @brief Apply a complete write (simple or long) to the characteristic
+/// @param handle attribute handle
+/// @param data written value
+/// @param len value length
+/// @return GATT status to answer the phone
+static esp_gatt_status_t handle_write_event(uint16_t handle, const uint8_t *data, uint16_t len) {
+        if (len > GATTS_DEMO_CHAR_VAL_LEN_MAX) {
+            return ESP_GATT_INVALID_ATTR_LEN;
+        }
+        char value[GATTS_DEMO_CHAR_VAL_LEN_MAX + 1];
+        memcpy(value, data, len);
+        value[len] = '\0';
+        switch (handle_to_idx(handle))
         {
         case DEVICE_CHAR_VAL_ID:
             // Restart the device to apply new settings
-            esp_restart();
+            ESP_LOGI(BLE_TAG, "RESTART REQUESTED");
+            schedule_restart();
             break;
         case DEVICE_CHAR_VAL_WIFI_SSID:
-            ESP_LOGI(BLE_TAG, "WIFI SSID WRITE");
-            write_str_nvs("wifi_ssid", value);
+            ESP_LOGI(BLE_TAG, "WIFI SSID WRITE: %s", value);
+            if (len == 0 || len > 32) return ESP_GATT_INVALID_ATTR_LEN;
+            if (write_str_nvs("wifi_ssid", value) != ESP_OK) return ESP_GATT_INTERNAL_ERROR;
             break;
         case DEVICE_CHAR_VAL_WIFI_PSWD:
             ESP_LOGI(BLE_TAG, "WIFI PASSWORD WRITE");
-            write_str_nvs("wifi_pswd", value);
+            if (len > 64) return ESP_GATT_INVALID_ATTR_LEN;
+            if (write_str_nvs("wifi_pswd", value) != ESP_OK) return ESP_GATT_INTERNAL_ERROR;
             break;
         default:
-            break;
+            return ESP_GATT_INVALID_HANDLE;
         }
-    
+        return ESP_GATT_OK;
+}
+
+/// @brief Accumulate a prepare write fragment and echo it back to the phone
+/// @param gatts_if  GATT interface type
+/// @param param GATT server callback parameters
+static void handle_prep_write_event(esp_gatt_if_t gatts_if, esp_ble_gatts_cb_param_t *param) {
+        esp_gatt_status_t status = ESP_GATT_OK;
+        if (prep_len == 0) {
+            prep_handle = param->write.handle;
+        }
+        if (param->write.handle != prep_handle) {
+            status = ESP_GATT_PREPARE_Q_FULL;   // una sola característica por escritura larga
+        } else if (param->write.offset != prep_len) {
+            status = ESP_GATT_INVALID_OFFSET;
+        } else if (param->write.offset + param->write.len > sizeof(prep_buf)) {
+            status = ESP_GATT_INVALID_ATTR_LEN;
+        } else {
+            memcpy(prep_buf + param->write.offset, param->write.value, param->write.len);
+            prep_len += param->write.len;
+        }
+
+        if (param->write.need_rsp) {
+            esp_gatt_rsp_t rsp = {0};
+            rsp.attr_value.handle = param->write.handle;
+            rsp.attr_value.offset = param->write.offset;
+            rsp.attr_value.len = param->write.len;
+            memcpy(rsp.attr_value.value, param->write.value, param->write.len);
+            esp_ble_gatts_send_response(gatts_if, param->write.conn_id, param->write.trans_id, status, &rsp);
+        }
 }
 
 /// @brief GAP event handler
@@ -312,20 +378,27 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
             handle_read_event(gatts_if, param);
        	    break;
         case ESP_GATTS_WRITE_EVT:
+            ESP_LOGI(BLE_TAG, "WRITE_EVT, handle = %d, value len = %d, prep = %d", param->write.handle, param->write.len, param->write.is_prep);
             if (!param->write.is_prep){
-
-                ESP_LOGI(BLE_TAG, "WRITE_EVT, handle = %d, value len = %d, value :", param->write.handle, param->write.len);
-                esp_log_buffer_hex(BLE_TAG, param->write.value, param->write.len);
-                handle_write_event(gatts_if, param);
+                esp_gatt_status_t status = handle_write_event(param->write.handle, param->write.value, param->write.len);
                 if (param->write.need_rsp){
-                        esp_ble_gatts_send_response(gatts_if, param->write.conn_id, param->write.trans_id, ESP_GATT_OK, NULL);
+                        esp_ble_gatts_send_response(gatts_if, param->write.conn_id, param->write.trans_id, status, NULL);
                 }
+            } else {
+                handle_prep_write_event(gatts_if, param);
             }
       	    break;
-        case ESP_GATTS_EXEC_WRITE_EVT:
+        case ESP_GATTS_EXEC_WRITE_EVT:{
             // the length of gattc prepare write data must be less than GATTS_DEMO_CHAR_VAL_LEN_MAX.
-            ESP_LOGI(BLE_TAG, "ESP_GATTS_EXEC_WRITE_EVT");
+            ESP_LOGI(BLE_TAG, "ESP_GATTS_EXEC_WRITE_EVT, flag = %d, len = %d", param->exec_write.exec_write_flag, prep_len);
+            esp_gatt_status_t status = ESP_GATT_OK;
+            if (param->exec_write.exec_write_flag == ESP_GATT_PREP_WRITE_EXEC && prep_len > 0) {
+                status = handle_write_event(prep_handle, prep_buf, prep_len);
+            }
+            prep_len = 0;
+            esp_ble_gatts_send_response(gatts_if, param->exec_write.conn_id, param->exec_write.trans_id, status, NULL);
             break;
+        }
         case ESP_GATTS_MTU_EVT:
             ESP_LOGI(BLE_TAG, "ESP_GATTS_MTU_EVT, MTU %d", param->mtu.mtu);
             break;
@@ -352,6 +425,7 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
         case ESP_GATTS_DISCONNECT_EVT:
             ESP_LOGI(BLE_TAG, "ESP_GATTS_DISCONNECT_EVT, reason = 0x%x", param->disconnect.reason);
             client_connected = false;
+            prep_len = 0;
             esp_ble_gap_start_advertising(&adv_params);
             break;
         case ESP_GATTS_CREAT_ATTR_TAB_EVT:{
