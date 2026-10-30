@@ -21,30 +21,32 @@ static uint8_t service_uuid[16] = {
     0xfb, 0x34, 0x9b, 0x5f, 0x80, 0x00, 0x00, 0x80, 0x00, 0x10, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00,
 };
 
-// Adv data
+// Adv data: solo flags + nombre único (13 bytes). El límite es 31 bytes; con
+// UUID de 128 bits, TX power e intervalo de conexión se pasaba (35) y el stack
+// descartaba campos
 static esp_ble_adv_data_t adv_data = {
     .set_scan_rsp        = false,
     .include_name        = true,
-    .include_txpower     = true,
-    .min_interval        = 0x0006, //slave connection min interval, Time = min_interval * 1.25 msec
-    .max_interval        = 0x0010, //slave connection max interval, Time = max_interval * 1.25 msec
+    .include_txpower     = false,
+    .min_interval        = 0,
+    .max_interval        = 0,
     .appearance          = 0x00,
     .manufacturer_len    = 0,    //TEST_MANUFACTURER_DATA_LEN,
     .p_manufacturer_data = NULL, //test_manufacturer,
     .service_data_len    = 0,
     .p_service_data      = NULL,
-    .service_uuid_len    = sizeof(service_uuid),
-    .p_service_uuid      = service_uuid,
+    .service_uuid_len    = 0,
+    .p_service_uuid      = NULL,
     .flag = (ESP_BLE_ADV_FLAG_GEN_DISC | ESP_BLE_ADV_FLAG_BREDR_NOT_SPT),
 };
 
-// Scan response data
+// Scan response data: UUID del servicio (18 bytes)
 static esp_ble_adv_data_t scan_rsp_data = {
     .set_scan_rsp        = true,
-    .include_name        = true,
-    .include_txpower     = true,
-    .min_interval        = 0x0006,
-    .max_interval        = 0x0010,
+    .include_name        = false,
+    .include_txpower     = false,
+    .min_interval        = 0,
+    .max_interval        = 0,
     .appearance          = 0x00,
     .manufacturer_len    = 0, //TEST_MANUFACTURER_DATA_LEN,
     .p_manufacturer_data = NULL, //&test_manufacturer[0],
@@ -52,7 +54,7 @@ static esp_ble_adv_data_t scan_rsp_data = {
     .p_service_data      = NULL,
     .service_uuid_len    = sizeof(service_uuid),
     .p_service_uuid      = service_uuid,
-    .flag = (ESP_BLE_ADV_FLAG_GEN_DISC | ESP_BLE_ADV_FLAG_BREDR_NOT_SPT),
+    .flag = 0,
 };
 
 // Adv parameters
@@ -351,7 +353,12 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
 {
     switch (event) {
         case ESP_GATTS_REG_EVT:{
-            esp_err_t set_dev_name_ret = esp_ble_gap_set_device_name(CONFIG_DEVICE_NAME);
+            // Nombre único por equipo (igual que el tópico MQTT): IDJ-XXXX
+            char dev_name[16];
+            uint8_t mac[6];
+            esp_read_mac(mac, ESP_MAC_WIFI_STA);
+            snprintf(dev_name, sizeof(dev_name), "%s-%02X%02X", CONFIG_DEVICE_NAME, mac[4], mac[5]);
+            esp_err_t set_dev_name_ret = esp_ble_gap_set_device_name(dev_name);
             if (set_dev_name_ret){
                 ESP_LOGE(BLE_TAG, "set device name failed, error code = %x", set_dev_name_ret);
             }
