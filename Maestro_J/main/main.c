@@ -27,6 +27,8 @@
 #define SCAN_INTERVAL_MS     3000
 #define BUS_ERRORES_MAX      5
 #define CICLOS_EEPROM        10
+// Sin DS2482: reintentar y avisar a la pantalla cada 5 s
+#define DS2482_REINTENTO_MS  5000
 
 // Umbral de eviction — 30 ciclos × 3s = 90s antes de evictar
 #define AUSENCIAS_PRESENTE              3
@@ -274,6 +276,22 @@ void publicar_mqtt() {
     cJSON_Delete(json);
 }
 
+// Error de hardware para la pantalla: mismo tópico, "jaulas" vacío y campo
+// "error" con el código
+void publicar_error_hw(const char *codigo) {
+    cJSON *json = cJSON_CreateObject();
+    if (!json) return;
+    cJSON_AddArrayToObject(json, "jaulas");
+    cJSON_AddStringToObject(json, "error", codigo);
+    char *json_str = cJSON_PrintUnformatted(json);
+    int msg_id = esp_mqtt_client_publish(mqtt_client, "GIO/IDJ",
+                                          json_str, 0, 0, 0);
+    if (msg_id != -1) ESP_LOGW(TAG, "MQTT error HW: %s", json_str);
+    else              ESP_LOGE(TAG, "Error MQTT");
+    free(json_str);
+    cJSON_Delete(json);
+}
+
 void app_main(void) {
     init_nvs_component();
     cargar_desde_nvs();
@@ -289,8 +307,13 @@ void app_main(void) {
     i2c_driver_install(I2C_MASTER_NUM, conf.mode, 0, 0, 0);
 
     ds2482_t ds2482;
-    if (ds2482_init(&ds2482, I2C_MASTER_NUM, DS2482_I2C_ADDR) != ESP_OK) {
-        ESP_LOGE(TAG, "DS2482 no detectado"); return;
+    // Se reintenta en vez de salir: así el aviso llega aunque MQTT conecte
+    // después, y si el DS2482 aparece el equipo sigue sin reiniciar
+    while (ds2482_init(&ds2482, I2C_MASTER_NUM, DS2482_I2C_ADDR) != ESP_OK) {
+        ESP_LOGE(TAG, "DS2482 no detectado — reintento en %d ms",
+                 DS2482_REINTENTO_MS);
+        publicar_error_hw("DS2482_NO_DETECTADO");
+        vTaskDelay(pdMS_TO_TICKS(DS2482_REINTENTO_MS));
     }
     ds2482_configure(&ds2482, DS2482_CFG_APU);
 
