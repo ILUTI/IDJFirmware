@@ -26,6 +26,8 @@
 #define SVC_INST_ID             0
 #define GATTS_DEMO_CHAR_VAL_LEN_MAX 64
 #define CHAR_DECLARATION_SIZE   (sizeof(uint8_t))
+// Potencia BLE para anuncio y conexión (máximo del C3: ESP_PWR_LVL_P20)
+#define BLE_TX_POWER_LEVEL      ESP_PWR_LVL_P18
 #define ADV_CONFIG_FLAG         (1 << 0)
 #define SCAN_RSP_CONFIG_FLAG    (1 << 1)
 

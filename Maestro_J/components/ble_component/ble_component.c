@@ -418,6 +418,8 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
         case ESP_GATTS_CONNECT_EVT:
             ESP_LOGI(BLE_TAG, "ESP_GATTS_CONNECT_EVT, conn_id = %d", param->connect.conn_id);
             client_connected = true;
+            ESP_LOGI(BLE_TAG, "BLE TX power level: conn=%d",
+                     esp_ble_tx_power_get(ESP_BLE_PWR_TYPE_CONN_HDL0));
             esp_log_buffer_hex(BLE_TAG, param->connect.remote_bda, 6);
             esp_ble_conn_update_params_t conn_params = {0};
             memcpy(conn_params.bda, param->connect.remote_bda, sizeof(esp_bd_addr_t));
@@ -425,7 +427,7 @@ static void gatts_profile_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_
             conn_params.latency = 0;
             conn_params.max_int = 0x20;    // max_int = 0x20*1.25ms = 40ms
             conn_params.min_int = 0x10;    // min_int = 0x10*1.25ms = 20ms
-            conn_params.timeout = 400;    // timeout = 400*10ms = 4000ms
+            conn_params.timeout = 600;    // timeout = 600*10ms = 6000ms, tolera huecos por coexistencia con Wi-Fi
             //start sent the update connection parameters to the peer device.
             esp_ble_gap_update_conn_params(&conn_params);
             break;
@@ -525,6 +527,20 @@ void ble_init(){
         ESP_LOGE(BLE_TAG, "%s enable controller failed: %s", __func__, esp_err_to_name(ret));
         return;
     }
+
+    // ADV explícito y DEFAULT para las conexiones. CONN_HDLx no se puede fijar
+    // antes de que exista la conexión (falla y devuelve 255)
+    ret = esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_ADV, BLE_TX_POWER_LEVEL);
+    if (ret) {
+        ESP_LOGW(BLE_TAG, "set adv tx power failed: %s", esp_err_to_name(ret));
+    }
+    ret = esp_ble_tx_power_set(ESP_BLE_PWR_TYPE_DEFAULT, BLE_TX_POWER_LEVEL);
+    if (ret) {
+        ESP_LOGW(BLE_TAG, "set default tx power failed: %s", esp_err_to_name(ret));
+    }
+    ESP_LOGI(BLE_TAG, "BLE TX power level: adv=%d default=%d",
+             esp_ble_tx_power_get(ESP_BLE_PWR_TYPE_ADV),
+             esp_ble_tx_power_get(ESP_BLE_PWR_TYPE_DEFAULT));
     esp_bluedroid_config_t bldroid_cfg = BT_BLUEDROID_INIT_CONFIG_DEFAULT();
     ret = esp_bluedroid_init_with_cfg(&bldroid_cfg);
     if (ret) {
