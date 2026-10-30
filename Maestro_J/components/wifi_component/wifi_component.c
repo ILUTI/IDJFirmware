@@ -10,41 +10,41 @@
 
 static int s_retry_num = 0;
 
-// Modo provisionamiento: BLE activo y Wi-Fi reintentando solo por timer, para
-// no robarle la radio al BLE (el C3 comparte una sola radio por coexistencia)
+// Modo provisionamiento: BLE activo y Wi-Fi sin reintentos, para no robarle la
+// radio al BLE (el C3 comparte una sola radio por coexistencia). La única
+// ventana de Wi-Fi son los MAX_RETRY intentos tras cada reinicio
 static bool s_prov_mode = false;
-static int s_prov_retry_num = 0;
+static int s_prov_check_num = 0;
 static esp_timer_handle_t s_prov_timer = NULL;
 
-static void prov_retry_cb(void *arg)
+static void prov_check_cb(void *arg)
 {
     if (ble_client_connected()) {
-        // Hay un teléfono provisionando: no escanear Wi-Fi ni reiniciar
-        ESP_LOGI(WIFI_TAG, "BLE client connected, skipping WiFi retry");
+        // Hay un cliente provisionando: no reiniciar
+        ESP_LOGI(WIFI_TAG, "BLE client connected, postponing reset");
         return;
     }
-    if (++s_prov_retry_num >= PROV_RETRIES_RESET) {
-        ESP_LOGI(WIFI_TAG, "MAX PROVISIONING RETRIES, RESETING DEVICE...");
+    if (++s_prov_check_num >= PROV_CHECKS_RESET) {
+        ESP_LOGI(WIFI_TAG, "PROVISIONING WINDOW ENDED, RESETING DEVICE...");
         esp_restart();
     }
-    ESP_LOGI(WIFI_TAG, "Provisioning retry %d/%d", s_prov_retry_num, PROV_RETRIES_RESET);
-    esp_wifi_connect();
+    ESP_LOGI(WIFI_TAG, "Provisioning window %d/%d", s_prov_check_num, PROV_CHECKS_RESET);
 }
 
 static void enter_prov_mode(void)
 {
     ESP_LOGI(WIFI_TAG, "MAX RETRY LIMIT REACHED, ENTERING BLE PROVISIONING");
     s_prov_mode = true;
-    s_prov_retry_num = 0;
+    s_prov_check_num = 0;
     ble_init();
     if (s_prov_timer == NULL) {
         const esp_timer_create_args_t args = {
-            .callback = prov_retry_cb,
-            .name = "prov_retry",
+            .callback = prov_check_cb,
+            .name = "prov_check",
         };
         ESP_ERROR_CHECK(esp_timer_create(&args, &s_prov_timer));
     }
-    esp_timer_start_periodic(s_prov_timer, (uint64_t)PROV_RETRY_PERIOD_MS * 1000);
+    esp_timer_start_periodic(s_prov_timer, (uint64_t)PROV_CHECK_PERIOD_MS * 1000);
 }
 
 void event_handler(void* arg, esp_event_base_t event_base,
@@ -55,7 +55,7 @@ void event_handler(void* arg, esp_event_base_t event_base,
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
         ESP_LOGI(WIFI_TAG,"connect to the AP fail");
         if (s_prov_mode) {
-            // El próximo intento lo lanza el timer
+            // Sin reintentos: el próximo intento es tras el reinicio
             return;
         }
         if (s_retry_num < MAX_RETRY) {

@@ -21,10 +21,11 @@
 #define FACTORY_WIFI_SSID       "GIO"
 #define FACTORY_WIFI_PSWD       "11001100"
 #define MAX_RETRY       5
-// En modo provisionamiento: un intento Wi-Fi cada 30 s y reinicio tras 2 min
-// sin éxito, siempre que no haya un teléfono conectado por BLE
-#define PROV_RETRY_PERIOD_MS    30000
-#define PROV_RETRIES_RESET      4
+// En modo provisionamiento no hay intentos Wi-Fi: solo BLE durante 2 min
+// (4 chequeos de 30 s) y luego reinicio, que da otros MAX_RETRY intentos.
+// Mientras haya un cliente BLE conectado no se reinicia
+#define PROV_CHECK_PERIOD_MS    30000
+#define PROV_CHECKS_RESET       4
 
 
 #define WIFI_TAG "WIFI_COMPONENT"
