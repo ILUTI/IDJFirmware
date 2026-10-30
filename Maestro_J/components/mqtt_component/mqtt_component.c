@@ -6,6 +6,30 @@
 esp_mqtt_client_handle_t mqtt_client;
 bool mqtt_status = false;
 bool first_time = false;
+
+// Reinicio remoto: GIO/<DEVICE>-XXXX/reset con payload "RESET"
+static char reset_topic[32];
+
+static void restart_cb(void *arg)
+{
+    esp_restart();
+}
+
+/// @brief Restart after a delay so the PUBACK and logs go out first
+static void schedule_restart(void)
+{
+    static esp_timer_handle_t restart_timer = NULL;
+    if (restart_timer == NULL) {
+        const esp_timer_create_args_t args = {
+            .callback = restart_cb,
+            .name = "mqtt_restart",
+        };
+        if (esp_timer_create(&args, &restart_timer) != ESP_OK) {
+            esp_restart();
+        }
+    }
+    esp_timer_start_once(restart_timer, 500 * 1000);
+}
 static void log_error_if_nonzero(const char *message, int error_code)
 {
     if (error_code != 0) {
@@ -39,6 +63,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
         sprintf(topic, "GIO/%s-%02X%02X/+/", CONFIG_DEVICE_NAME, mac[4], mac[5]);
         //Subscribe to device topic
         esp_mqtt_client_subscribe(client,topic,0);
+        esp_mqtt_client_subscribe(client, reset_topic, 1);
         if (! first_time){
             //This is the first time
             //Publish some message to received configurations
@@ -72,6 +97,20 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
         break;
     case MQTT_EVENT_DATA:
         ESP_LOGI(MQTT_TAG, "MQTT_EVENT_DATA");
+        if (event->topic_len == strlen(reset_topic) &&
+            strncmp(event->topic, reset_topic, event->topic_len) == 0) {
+            // Un mensaje retenido llegaría en cada reconexión: reinicio en bucle
+            if (event->retain) {
+                ESP_LOGW(MQTT_TAG, "Ignoring retained reset message");
+                break;
+            }
+            if (event->data_len == 5 && strncmp(event->data, "RESET", 5) == 0) {
+                ESP_LOGW(MQTT_TAG, "RESET REQUESTED BY MQTT, RESTARTING...");
+                schedule_restart();
+            } else {
+                ESP_LOGW(MQTT_TAG, "Invalid reset payload: %.*s", event->data_len, event->data);
+            }
+        }
         break;
     case MQTT_EVENT_ERROR:
         ESP_LOGE(MQTT_TAG, "MQTT_EVENT_ERROR");
@@ -97,6 +136,7 @@ void mqtt_app_start(void)
     char id_string[9];
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
     sprintf(id_string, "IDJ-%02x%02X", mac[4], mac[5]);
+    snprintf(reset_topic, sizeof(reset_topic), "GIO/%s-%02X%02X/reset", CONFIG_DEVICE_NAME, mac[4], mac[5]);
     esp_mqtt_client_config_t mqtt_cfg = {
         .broker = {
             .address = {
