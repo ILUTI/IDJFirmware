@@ -165,7 +165,7 @@ static int handle_to_idx(uint16_t handle) {
 }
 
 static void restart_cb(void *arg) {
-    esp_restart();
+    idj_restart(IDJ_RESTART_BLE_CONFIG);
 }
 
 /// @brief Restart after a delay so the GATT response reaches the phone first
@@ -177,7 +177,7 @@ static void schedule_restart(void) {
             .name = "ble_restart",
         };
         if (esp_timer_create(&args, &restart_timer) != ESP_OK) {
-            esp_restart();
+            idj_restart(IDJ_RESTART_BLE_CONFIG);
         }
     }
     esp_timer_start_once(restart_timer, 500 * 1000);

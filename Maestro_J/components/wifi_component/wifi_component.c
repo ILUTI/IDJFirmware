@@ -9,6 +9,13 @@
 #define WIFI_FAIL_BIT      BIT1
 
 static int s_retry_num = 0;
+// Desconexiones del AP desde el arranque, para el DIAG
+static volatile uint32_t s_desconexiones = 0;
+
+uint32_t wifi_desconexiones(void)
+{
+    return s_desconexiones;
+}
 
 // Modo provisionamiento: BLE activo y Wi-Fi sin reintentos, para no robarle la
 // radio al BLE (el C3 comparte una sola radio por coexistencia). La única
@@ -26,7 +33,7 @@ static void prov_check_cb(void *arg)
     }
     if (++s_prov_check_num >= PROV_CHECKS_RESET) {
         ESP_LOGI(WIFI_TAG, "PROVISIONING WINDOW ENDED, RESETING DEVICE...");
-        esp_restart();
+        idj_restart(IDJ_RESTART_FIN_PROVISION);
     }
     ESP_LOGI(WIFI_TAG, "Provisioning window %d/%d", s_prov_check_num, PROV_CHECKS_RESET);
 }
@@ -54,6 +61,7 @@ void event_handler(void* arg, esp_event_base_t event_base,
         esp_wifi_connect();
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
         ESP_LOGI(WIFI_TAG,"connect to the AP fail");
+        s_desconexiones++;
         if (s_prov_mode) {
             // Sin reintentos: el próximo intento es tras el reinicio
             return;

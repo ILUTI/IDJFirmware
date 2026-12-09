@@ -17,6 +17,7 @@
 #include "nvs_component.h"
 #include "ble_component.h"
 #include "mqtt_component.h"
+#include "idj_restart.h"
 
 #define FACTORY_WIFI_SSID       "GIO"
 #define FACTORY_WIFI_PSWD       "11001100"
@@ -31,4 +32,6 @@
 #define WIFI_TAG "WIFI_COMPONENT"
 
 void wifi_init_sta(void);
+// Desconexiones (o intentos fallidos) del AP desde el arranque
+uint32_t wifi_desconexiones(void);
 #endif // WIFI_COMPONENT_H  // End of the include guard

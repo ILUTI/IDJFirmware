@@ -71,6 +71,9 @@ esp_err_t ds2431_escribir_datos(ds2482_t *ds2482, ds2431_t *dev,
                                  const ds2431_data_t *datos);
 esp_err_t ds2431_leer_datos(ds2482_t *ds2482, ds2431_t *dev,
                              ds2431_data_t *datos);
+// Lee el mapa IDJ dos veces y cuenta los bits que no coinciden
+esp_err_t ds2431_comparar_lecturas(ds2482_t *ds2482, ds2431_t *dev,
+                                    uint32_t *bits_distintos);
 
 // Utilidades
 uint16_t  ds2431_crc16(const uint8_t *data, size_t len);

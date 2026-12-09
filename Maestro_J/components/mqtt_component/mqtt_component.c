@@ -9,10 +9,64 @@ bool first_time = false;
 
 // Reinicio remoto: GIO/<DEVICE>-XXXX/reset con payload "RESET"
 static char reset_topic[32];
+// Log y diagnóstico: GIO/<DEVICE>-XXXX/log y GIO/<DEVICE>-XXXX/diag
+static char log_topic[40];
+static char diag_topic[40];
+
+static volatile uint32_t s_conexiones = 0;
+static volatile uint32_t s_pedidos = 0;
+
+const char *mqtt_device_id(void)
+{
+    static char id[24] = "";
+    if (id[0] == '\0') {
+        uint8_t mac[6] = {0};
+        esp_read_mac(mac, ESP_MAC_WIFI_STA);
+        snprintf(id, sizeof(id), "%s-%02X%02X", CONFIG_DEVICE_NAME, mac[4], mac[5]);
+    }
+    return id;
+}
+
+uint32_t mqtt_conexiones(void)
+{
+    return s_conexiones;
+}
+
+uint32_t mqtt_tomar_pedidos(void)
+{
+    return __atomic_exchange_n(&s_pedidos, 0, __ATOMIC_SEQ_CST);
+}
+
+static bool es_topic(esp_mqtt_event_handle_t event, const char *topic)
+{
+    return event->topic_len == (int)strlen(topic) &&
+           strncmp(event->topic, topic, event->topic_len) == 0;
+}
+
+static bool es_payload(esp_mqtt_event_handle_t event, const char *texto)
+{
+    return event->data_len == (int)strlen(texto) &&
+           strncmp(event->data, texto, event->data_len) == 0;
+}
+
+static void diag_comando(esp_mqtt_event_handle_t event)
+{
+    uint32_t pedido = 0;
+    if (es_payload(event, "DIAG"))                  pedido = MQTT_PEDIDO_DIAG;
+    else if (es_payload(event, "TEST"))             pedido = MQTT_PEDIDO_TEST;
+    else if (es_payload(event, "BASELINE"))         pedido = MQTT_PEDIDO_BASE;
+    else if (es_payload(event, "BASELINE_BORRAR"))  pedido = MQTT_PEDIDO_BASE_BORRAR;
+    else if (es_payload(event, "HISTORIAL_BORRAR")) pedido = MQTT_PEDIDO_HIST_BORRAR;
+    if (pedido == 0) {
+        ESP_LOGW(MQTT_TAG, "Comando de diag inválido: %.*s", event->data_len, event->data);
+        return;
+    }
+    __atomic_fetch_or(&s_pedidos, pedido, __ATOMIC_SEQ_CST);
+}
 
 static void restart_cb(void *arg)
 {
-    esp_restart();
+    idj_restart(IDJ_RESTART_MQTT_RESET);
 }
 
 /// @brief Restart after a delay so the PUBACK and logs go out first
@@ -25,7 +79,7 @@ static void schedule_restart(void)
             .name = "mqtt_restart",
         };
         if (esp_timer_create(&args, &restart_timer) != ESP_OK) {
-            esp_restart();
+            idj_restart(IDJ_RESTART_MQTT_RESET);
         }
     }
     esp_timer_start_once(restart_timer, 500 * 1000);
@@ -57,6 +111,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
     case MQTT_EVENT_CONNECTED:
         ESP_LOGI(MQTT_TAG, "MQTT_EVENT_CONNECTED");
         mqtt_status = true;
+        s_conexiones++;
         char topic[16];
         uint8_t mac[6];
         esp_read_mac(mac, ESP_MAC_WIFI_STA);
@@ -64,6 +119,8 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
         //Subscribe to device topic
         esp_mqtt_client_subscribe(client,topic,0);
         esp_mqtt_client_subscribe(client, reset_topic, 1);
+        esp_mqtt_client_subscribe(client, log_topic, 1);
+        esp_mqtt_client_subscribe(client, diag_topic, 1);
         if (! first_time){
             //This is the first time
             //Publish some message to received configurations
@@ -80,7 +137,7 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
     case MQTT_EVENT_DISCONNECTED:
         if (mqtt_status == true){
             ESP_LOGI(MQTT_TAG, "MQTT_EVENT_DISCONNECTED, BUT DEVICE WAS CONNECTED. (Maybe Wifi error restart ESP)");
-            esp_restart();
+            idj_restart(IDJ_RESTART_MQTT_PERDIDO);
         }
         ESP_LOGI(MQTT_TAG, "MQTT_EVENT_DISCONNECTED");
         mqtt_status = false;
@@ -97,8 +154,20 @@ static void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_
         break;
     case MQTT_EVENT_DATA:
         ESP_LOGI(MQTT_TAG, "MQTT_EVENT_DATA");
-        if (event->topic_len == strlen(reset_topic) &&
-            strncmp(event->topic, reset_topic, event->topic_len) == 0) {
+        // Un comando retenido se repetiría en cada reconexión
+        if ((es_topic(event, log_topic) || es_topic(event, diag_topic)) && event->retain) {
+            ESP_LOGW(MQTT_TAG, "Ignoring retained command on %.*s", event->topic_len, event->topic);
+            break;
+        }
+        if (es_topic(event, log_topic)) {
+            mqtt_log_comando(event->data, event->data_len);
+            break;
+        }
+        if (es_topic(event, diag_topic)) {
+            diag_comando(event);
+            break;
+        }
+        if (es_topic(event, reset_topic)) {
             // Un mensaje retenido llegaría en cada reconexión: reinicio en bucle
             if (event->retain) {
                 ESP_LOGW(MQTT_TAG, "Ignoring retained reset message");
@@ -136,7 +205,9 @@ void mqtt_app_start(void)
     char id_string[9];
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
     sprintf(id_string, "IDJ-%02x%02X", mac[4], mac[5]);
-    snprintf(reset_topic, sizeof(reset_topic), "GIO/%s-%02X%02X/reset", CONFIG_DEVICE_NAME, mac[4], mac[5]);
+    snprintf(reset_topic, sizeof(reset_topic), "GIO/%s/reset", mqtt_device_id());
+    snprintf(log_topic, sizeof(log_topic), "GIO/%s/log", mqtt_device_id());
+    snprintf(diag_topic, sizeof(diag_topic), "GIO/%s/diag", mqtt_device_id());
     esp_mqtt_client_config_t mqtt_cfg = {
         .broker = {
             .address = {

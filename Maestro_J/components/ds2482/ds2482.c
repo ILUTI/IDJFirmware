@@ -1,5 +1,6 @@
 #include "ds2482.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "string.h"
 
 #define TAG "DS2482"
@@ -25,6 +26,31 @@ static uint8_t g_i2c_addr;
 #define DS2482_STATUS_TSB         0x40
 #define DS2482_STATUS_DIR         0x80
 
+#define DS2482_REG_CONFIG           0xC3
+#define DS2482_CMD_1WIRE_SINGLE_BIT 0x87
+
+// Contadores de diagnóstico: solo los modifica la tarea que usa el bus
+static ds2482_stats_t s_stats;
+static ds2482_busqueda_info_t s_busqueda;
+
+const ds2482_stats_t *ds2482_stats(void) { return &s_stats; }
+const ds2482_busqueda_info_t *ds2482_ultima_busqueda(void) { return &s_busqueda; }
+
+// Transacciones I2C con el DS2482 contando los fallos
+static esp_err_t i2c_wr(const uint8_t *buf, size_t len) {
+    esp_err_t err = i2c_master_write_to_device(g_i2c_num, g_i2c_addr, buf, len,
+                                               pdMS_TO_TICKS(100));
+    if (err != ESP_OK) s_stats.i2c_errores++;
+    return err;
+}
+
+static esp_err_t i2c_rd(uint8_t *buf, size_t len) {
+    esp_err_t err = i2c_master_read_from_device(g_i2c_num, g_i2c_addr, buf, len,
+                                                pdMS_TO_TICKS(100));
+    if (err != ESP_OK) s_stats.i2c_errores++;
+    return err;
+}
+
 esp_err_t ds2482_init(ds2482_t *dev, i2c_port_t i2c_num, uint8_t address) {
     dev->i2c_num = i2c_num;
     dev->address = address;
@@ -35,16 +61,19 @@ esp_err_t ds2482_init(ds2482_t *dev, i2c_port_t i2c_num, uint8_t address) {
 
 esp_err_t ds2482_reset(ds2482_t *dev) {
     uint8_t cmd = DS2482_CMD_DEVICE_RESET;
-    return i2c_master_write_to_device(dev->i2c_num, dev->address, &cmd, 1, pdMS_TO_TICKS(100));
+    g_i2c_num = dev->i2c_num;
+    g_i2c_addr = dev->address;
+    s_stats.resets_chip++;
+    return i2c_wr(&cmd, 1);
 }
 
 esp_err_t ds2482_set_read_pointer(uint8_t reg) {
     uint8_t cmd[2] = { DS2482_CMD_SET_READ_PTR, reg };
-    return i2c_master_write_to_device(g_i2c_num, g_i2c_addr, cmd, 2, pdMS_TO_TICKS(100));
+    return i2c_wr(cmd, 2);
 }
 
 esp_err_t ds2482_read_register(uint8_t *value) {
-    return i2c_master_read_from_device(g_i2c_num, g_i2c_addr, value, 1, pdMS_TO_TICKS(100));
+    return i2c_rd(value, 1);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -79,6 +108,7 @@ esp_err_t ds2482_busy_wait() {
         vTaskDelay(pdMS_TO_TICKS(3));  // 3ms entre polls: reduce ruido I2C en bus capacitivo
         if (++intentos >= 200) {
             ESP_LOGE(TAG, "busy_wait timeout — bus 1-Wire bloqueado");
+            s_stats.busy_timeouts++;
             return ESP_ERR_TIMEOUT;
         }
     }
@@ -89,7 +119,7 @@ esp_err_t ds2482_1wire_reset(bool *presence) {
     esp_err_t err;
     err = ds2482_busy_wait();
     if (err != ESP_OK) return err;
-    err = i2c_master_write_to_device(g_i2c_num, g_i2c_addr, &cmd, 1, pdMS_TO_TICKS(100));
+    err = i2c_wr(&cmd, 1);
     if (err != ESP_OK) return err;
     err = ds2482_busy_wait();
     if (err != ESP_OK) return err;
@@ -103,6 +133,14 @@ esp_err_t ds2482_1wire_reset(bool *presence) {
     if (err != ESP_OK) return err;
 
     *presence = (status & DS2482_STATUS_PPD) != 0;
+    s_stats.ultimo_status = status;
+    s_stats.resets_1wire++;
+    if (!*presence) s_stats.sin_presencia++;
+    // SD: el DS2482 vio la línea en corto durante el reset (PPD no es válido)
+    if (status & DS2482_STATUS_SD) s_stats.cortos++;
+    // LL: nivel de la línea al leer el status, ya terminado el reset; en
+    // reposo tiene que estar en alto
+    if (!(status & DS2482_STATUS_LL)) s_stats.linea_baja_reset++;
     // Pausa post-reset: 8ms para 80m de cable (~4-8nF de capacitancia).
     // El APU maneja el recovery del slot, pero el bus necesita estabilizarse
     // antes de que el master empiece a enviar Match ROM.
@@ -114,7 +152,7 @@ esp_err_t ds2482_write_byte(uint8_t byte) {
     uint8_t cmd[2] = { DS2482_CMD_WRITE_BYTE, byte };
     esp_err_t err = ds2482_busy_wait();
     if (err != ESP_OK) return err;
-    return i2c_master_write_to_device(g_i2c_num, g_i2c_addr, cmd, 2, pdMS_TO_TICKS(100));
+    return i2c_wr(cmd, 2);
 }
 
 #define DS2482_REG_DATA           0xE1  // registro de datos del DS2482
@@ -124,15 +162,15 @@ esp_err_t ds2482_read_byte(uint8_t *data) {
     esp_err_t err;
     err = ds2482_busy_wait();
     if (err != ESP_OK) return err;
-    err = i2c_master_write_to_device(g_i2c_num, g_i2c_addr, &cmd, 1, pdMS_TO_TICKS(100));
+    err = i2c_wr(&cmd, 1);
     if (err != ESP_OK) return err;
     err = ds2482_busy_wait();
     if (err != ESP_OK) return err;
     // Apuntar al registro de DATOS antes de leer — sin esto se lee status (0xF0)
     uint8_t set_ptr[2] = { DS2482_CMD_SET_READ_PTR, DS2482_REG_DATA };
-    err = i2c_master_write_to_device(g_i2c_num, g_i2c_addr, set_ptr, 2, pdMS_TO_TICKS(100));
+    err = i2c_wr(set_ptr, 2);
     if (err != ESP_OK) return err;
-    return i2c_master_read_from_device(g_i2c_num, g_i2c_addr, data, 1, pdMS_TO_TICKS(100));
+    return i2c_rd(data, 1);
 }
 
 esp_err_t ds2482_1wire_triplet(uint8_t direction, uint8_t *status) {
@@ -140,11 +178,12 @@ esp_err_t ds2482_1wire_triplet(uint8_t direction, uint8_t *status) {
     esp_err_t err;
     err = ds2482_busy_wait();
     if (err != ESP_OK) return err;
-    err = i2c_master_write_to_device(g_i2c_num, g_i2c_addr, cmd, 2, pdMS_TO_TICKS(100));
+    err = i2c_wr(cmd, 2);
     if (err != ESP_OK) return err;
     err = ds2482_busy_wait();
     if (err != ESP_OK) return err;
-    ds2482_set_read_pointer(DS2482_REG_STATUS);
+    err = ds2482_set_read_pointer(DS2482_REG_STATUS);
+    if (err != ESP_OK) return err;
     return ds2482_read_register(status);
 }
 
@@ -200,7 +239,18 @@ esp_err_t ds2482_read_status(ds2482_t *dev, uint8_t *status) {
 //                             NO penalizar ausencias este ciclo)
 //     otro esp_err_t      → fallo de I2C irrecuperable
 // ─────────────────────────────────────────────────────────────────────────────
+static esp_err_t search_rom_all(uint64_t *roms, size_t max_devices, size_t *found);
+
 esp_err_t ds2482_search_rom_all(uint64_t *roms, size_t max_devices, size_t *found) {
+    memset(&s_busqueda, 0, sizeof(s_busqueda));
+    int64_t inicio = esp_timer_get_time();
+    esp_err_t err = search_rom_all(roms, max_devices, found);
+    s_busqueda.encontradas = *found;
+    s_busqueda.duracion_ms = (uint32_t)((esp_timer_get_time() - inicio) / 1000);
+    return err;
+}
+
+static esp_err_t search_rom_all(uint64_t *roms, size_t max_devices, size_t *found) {
     *found = 0;
     uint64_t last_rom = 0;
     int last_discrepancy = 0;
@@ -267,6 +317,9 @@ esp_err_t ds2482_search_rom_all(uint64_t *roms, size_t max_devices, size_t *foun
                         ds2482_1wire_reset(&dummy);
                         vTaskDelay(pdMS_TO_TICKS(50)); // 50ms: bus capacitivo se estabiliza
                         conflict = true;
+                        s_busqueda.fallo = DS2482_FALLO_CONFLICTO;
+                        s_busqueda.reintentos_conflicto++;
+                        s_busqueda.bit_conflicto = bit_number;
                         break;
                     }
 
@@ -295,11 +348,18 @@ esp_err_t ds2482_search_rom_all(uint64_t *roms, size_t max_devices, size_t *foun
                     ds2482_1wire_reset(&dummy);
                     vTaskDelay(pdMS_TO_TICKS(50));
                     conflict = true;   // reusa la ruta de reintento
+                    s_busqueda.fallo = DS2482_FALLO_ROM_CRC;
+                    s_busqueda.reintentos_crc++;
+                    s_busqueda.rom_mala = rom;
                     // NO se actualiza last_rom/last_discrepancy con una ROM mala
                 }
             }
 
-            if (!conflict) break; // búsqueda de este dispositivo exitosa
+            if (!conflict) {
+                // Los reintentos quedan contados aunque al final saliera bien
+                s_busqueda.fallo = DS2482_FALLO_NINGUNO;
+                break; // búsqueda de este dispositivo exitosa
+            }
         }
 
         if (conflict) {
@@ -333,13 +393,9 @@ esp_err_t ds2482_configure(ds2482_t *dev, uint8_t config) {
 
     uint8_t buf[2] = { DS2482_CMD_WRITE_CONFIG, config_byte };
 
-    esp_err_t err = i2c_master_write_to_device(
-        dev->i2c_num,
-        dev->address,
-        buf,
-        sizeof(buf),
-        pdMS_TO_TICKS(100)
-    );
+    g_i2c_num = dev->i2c_num;
+    g_i2c_addr = dev->address;
+    esp_err_t err = i2c_wr(buf, sizeof(buf));
 
     if (err != ESP_OK) {
         ESP_LOGE("DS2482", "Error escribiendo configuración: %s", esp_err_to_name(err));
@@ -364,4 +420,121 @@ esp_err_t ds2482_configure(ds2482_t *dev, uint8_t config) {
              (config & DS2482_CFG_1WS) ? 1 : 0);
 
     return ESP_OK;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Verify ROM (Maxim AN187): búsqueda dirigida que sigue el camino de una sola
+// ROM. Si el esclavo está en el bus el recorrido completa sus 64 bits; si no,
+// en algún bit nadie responde (1,1) o el bus fuerza el otro valor.
+// Funciona aunque la búsqueda completa esté fallando por otro esclavo.
+// ─────────────────────────────────────────────────────────────────────────────
+esp_err_t ds2482_verificar_rom(uint64_t rom, int *bit_fallo) {
+    *bit_fallo = 0;
+    bool presence = false;
+    esp_err_t err = ds2482_1wire_reset(&presence);
+    if (err != ESP_OK) return err;
+    if (!presence) return ESP_ERR_NOT_FOUND;
+
+    err = ds2482_write_byte(0xF0); // Search ROM
+    if (err != ESP_OK) return err;
+    vTaskDelay(pdMS_TO_TICKS(20)); // mismo margen que la búsqueda completa
+
+    for (int bit = 1; bit <= 64; bit++) {
+        uint8_t dir = (rom >> (bit - 1)) & 0x01;
+        uint8_t status;
+        err = ds2482_1wire_triplet(dir, &status);
+        if (err != ESP_OK) return err;
+        bool id_bit  = (status & DS2482_STATUS_SBR) != 0;
+        bool cmp_bit = (status & DS2482_STATUS_TSB) != 0;
+        uint8_t tomado = (status & DS2482_STATUS_DIR) ? 1 : 0;
+        if ((id_bit && cmp_bit) || tomado != dir) {
+            *bit_fallo = bit;
+            return ESP_ERR_NOT_FOUND;
+        }
+    }
+    return ESP_OK;
+}
+
+// 1-Wire Single Bit: escribe un bit; con bit=1 es un slot de lectura y
+// *leido trae lo que había en la línea
+esp_err_t ds2482_1wire_bit(uint8_t bit, uint8_t *leido) {
+    uint8_t cmd[2] = { DS2482_CMD_1WIRE_SINGLE_BIT, bit ? 0x80 : 0x00 };
+    esp_err_t err = ds2482_busy_wait();
+    if (err != ESP_OK) return err;
+    err = i2c_wr(cmd, 2);
+    if (err != ESP_OK) return err;
+    err = ds2482_busy_wait();
+    if (err != ESP_OK) return err;
+    uint8_t status = 0;
+    err = ds2482_set_read_pointer(DS2482_REG_STATUS);
+    if (err != ESP_OK) return err;
+    err = ds2482_read_register(&status);
+    if (err != ESP_OK) return err;
+    if (leido) *leido = (status & DS2482_STATUS_SBR) ? 1 : 0;
+    return ESP_OK;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Línea en reposo: el bit LL del status (nivel de la línea sin comunicar) y
+// un slot de lectura tras un reset, cuando los esclavos esperan un comando
+// ROM y no manejan la línea. Las dos tienen que dar 1; un 0 es una línea
+// tirada a GND (corto, esclavo dañado o mala referencia de tierra).
+// ─────────────────────────────────────────────────────────────────────────────
+esp_err_t ds2482_linea_en_reposo(bool *ll_alto, bool *slot_alto) {
+    uint8_t status = 0;
+    esp_err_t err = ds2482_busy_wait();
+    if (err != ESP_OK) return err;
+    err = ds2482_set_read_pointer(DS2482_REG_STATUS);
+    if (err != ESP_OK) return err;
+    err = ds2482_read_register(&status);
+    if (err != ESP_OK) return err;
+    *ll_alto = (status & DS2482_STATUS_LL) != 0;
+
+    bool presence = false;
+    err = ds2482_1wire_reset(&presence);
+    if (err != ESP_OK) return err;
+    uint8_t bit = 1;
+    err = ds2482_1wire_bit(1, &bit);
+    if (err != ESP_OK) return err;
+    *slot_alto = bit != 0;
+
+    s_stats.pruebas_reposo++;
+    if (!*ll_alto)   s_stats.reposo_ll_bajo++;
+    if (!*slot_alto) s_stats.reposo_slot_bajo++;
+    return ESP_OK;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Vigilancia del DS2482: un bajón de alimentación lo reinicia y pierde la
+// configuración (APU apagado), con lo que el bus largo empieza a fallar sin
+// causa aparente. RST=1 en el status o un registro de configuración distinto
+// indican que pasó; se vuelve a aplicar la configuración.
+// ─────────────────────────────────────────────────────────────────────────────
+esp_err_t ds2482_vigilar(ds2482_t *dev, uint8_t config, bool *reaplicada) {
+    *reaplicada = false;
+    esp_err_t err = ds2482_busy_wait();
+    if (err != ESP_OK) return err;
+
+    uint8_t status = 0;
+    err = ds2482_set_read_pointer(DS2482_REG_STATUS);
+    if (err != ESP_OK) return err;
+    err = ds2482_read_register(&status);
+    if (err != ESP_OK) return err;
+
+    uint8_t cfg_leida = 0;
+    err = ds2482_set_read_pointer(DS2482_REG_CONFIG);
+    if (err != ESP_OK) return err;
+    err = ds2482_read_register(&cfg_leida);
+    if (err != ESP_OK) return err;
+
+    bool reiniciado = (status & DS2482_STATUS_RST) != 0;
+    bool cfg_mala   = (cfg_leida & 0x0F) != (config & 0x0F);
+    if (!reiniciado && !cfg_mala) return ESP_OK;
+
+    ESP_LOGW(TAG, "DS2482 perdió la configuración (RST=%d cfg=0x%02X) — reaplicando",
+             reiniciado ? 1 : 0, cfg_leida);
+    if (reiniciado) s_stats.chip_reiniciado++;
+    s_stats.config_reaplicada++;
+    *reaplicada = true;
+    return ds2482_configure(dev, config);
 }

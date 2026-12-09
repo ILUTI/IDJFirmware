@@ -214,3 +214,21 @@ esp_err_t ds2431_leer_datos(ds2482_t *ds2482, ds2431_t *dev,
              datos->numero_jaula, datos->unidad);
     return ESP_OK;
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Doble lectura: Read Memory no trae CRC de la transferencia, así que se lee
+// el mapa IDJ dos veces y se cuentan los bits distintos. Con el bus sano da 0;
+// cualquier otro valor es un error de comunicación, no de la EEPROM.
+// ─────────────────────────────────────────────────────────────────────────────
+esp_err_t ds2431_comparar_lecturas(ds2482_t *ds2482, ds2431_t *dev,
+                                    uint32_t *bits_distintos) {
+    uint8_t a[DS2431_EEPROM_BUF_LEN], b[DS2431_EEPROM_BUF_LEN];
+    *bits_distintos = 0;
+    esp_err_t err = ds2431_read_memory(ds2482, dev, 0x00, a, sizeof(a));
+    if (err != ESP_OK) return err;
+    err = ds2431_read_memory(ds2482, dev, 0x00, b, sizeof(b));
+    if (err != ESP_OK) return err;
+    for (size_t i = 0; i < sizeof(a); i++)
+        *bits_distintos += __builtin_popcount((unsigned)(a[i] ^ b[i]));
+    return ESP_OK;
+}

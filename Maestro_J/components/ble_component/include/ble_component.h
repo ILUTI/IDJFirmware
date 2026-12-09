@@ -17,6 +17,7 @@
 #include "esp_gatt_common_api.h"
 #include "svc_table.h"
 #include "nvs_component.h"
+#include "idj_restart.h"
 #include "sdkconfig.h"
 
 #define BLE_TAG "BLE_COMPONENT"
