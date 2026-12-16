@@ -39,6 +39,7 @@ uint32_t mqtt_conexiones(void);
 #define MQTT_PEDIDO_BASE          (1u << 2)   // "BASELINE": guardar la línea base
 #define MQTT_PEDIDO_BASE_BORRAR   (1u << 3)   // "BASELINE_BORRAR"
 #define MQTT_PEDIDO_HIST_BORRAR   (1u << 4)   // "HISTORIAL_BORRAR"
+#define MQTT_PEDIDO_TEST_ESCLAVOS (1u << 5)   // "TEST_ESCLAVOS": prueba de cada jaula
 // Devuelve los pedidos pendientes y los limpia
 uint32_t mqtt_tomar_pedidos(void);
 

@@ -418,6 +418,7 @@ static bool atender_pedidos(ds2482_t *ds2482) {
     uint32_t p = mqtt_tomar_pedidos();
     if (p == 0) return false;
     if (p & MQTT_PEDIDO_TEST)        diag_prueba_margen(ds2482);
+    if (p & MQTT_PEDIDO_TEST_ESCLAVOS) diag_prueba_esclavos(ds2482, dispositivos, num_dispositivos);
     if (p & MQTT_PEDIDO_BASE)        diag_guardar_base(jaulas_presentes());
     if (p & MQTT_PEDIDO_BASE_BORRAR) diag_borrar_base();
     if (p & MQTT_PEDIDO_HIST_BORRAR) diag_borrar_historial();

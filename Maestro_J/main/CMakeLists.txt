@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.c" "diag_idj.c"
+    SRCS "prueba_esclavos.c" "main.c" "diag_idj.c"
     INCLUDE_DIRS "."
 )
 

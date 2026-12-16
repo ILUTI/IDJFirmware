@@ -28,6 +28,7 @@ Once the firmware is uploaded, the ESP32-C6 will begin scanning the connected DS
 | `GIO/IDJ-XXXX/reset` | `RESET` | Reinicia el equipo. |
 | `GIO/IDJ-XXXX/diag` | `DIAG` | Publica el DIAG en el siguiente ciclo. |
 | | `TEST` | Prueba de margen: 50 escaneos con APU y 20 sin APU; el resultado sale en `prueba_margen`. Durante unos 30 s no se actualiza `GIO/IDJ`. |
+| | `TEST_ESCLAVOS` | Prueba cada jaula conectada: la llama por su ROM y lee su memoria 20 veces. Solo lee. El resultado sale en `prueba_esclavos`. Mientras corre no se actualiza `GIO/IDJ`. |
 | | `BASELINE` | Guarda en NVS la línea base (necesita 20 escaneos desde el arranque). Tomarla con el equipo sano, al instalarlo. |
 | | `BASELINE_BORRAR` / `HISTORIAL_BORRAR` | Borran la línea base o el historial de fallas. |
 | `GIO/IDJ-XXXX/log` | `DUMP` | Envía el log desde el arranque (últimos 4 KB). |
@@ -44,6 +45,7 @@ Los comandos retenidos se ignoran, para que no se repitan en cada reconexión.
 - `jaulas`: por jaula, conexiones y desconexiones, lecturas de EEPROM buenas, fallidas y con CRC malo, bits distintos en la doble lectura y si respondió a la verificación por ROM.
 - `eventos`: últimos 24 eventos desde el arranque (conexiones, desconexiones, fallas, recuperaciones).
 - `historial`: últimas 16 fallas guardadas en NVS, que sobreviven a reinicios. Cada una con el número de arranque y su uptime.
+- `prueba_esclavos`: última prueba de las jaulas, o `null`. Por jaula, cuántas veces respondió, cuántas lecturas salieron iguales, los bits distintos y el estado de los datos (`programado`, `virgen`, `crc` o `sin_lectura`).
 - `linea_base`, `prueba_margen` y `respuesta`, la respuesta al último comando.
 
 Los tiempos `t_s` son segundos desde el arranque; `arranque` es el contador de arranques del equipo.

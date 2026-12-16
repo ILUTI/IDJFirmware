@@ -54,6 +54,7 @@ static void diag_comando(esp_mqtt_event_handle_t event)
     uint32_t pedido = 0;
     if (es_payload(event, "DIAG"))                  pedido = MQTT_PEDIDO_DIAG;
     else if (es_payload(event, "TEST"))             pedido = MQTT_PEDIDO_TEST;
+    else if (es_payload(event, "TEST_ESCLAVOS"))    pedido = MQTT_PEDIDO_TEST_ESCLAVOS;
     else if (es_payload(event, "BASELINE"))         pedido = MQTT_PEDIDO_BASE;
     else if (es_payload(event, "BASELINE_BORRAR"))  pedido = MQTT_PEDIDO_BASE_BORRAR;
     else if (es_payload(event, "HISTORIAL_BORRAR")) pedido = MQTT_PEDIDO_HIST_BORRAR;

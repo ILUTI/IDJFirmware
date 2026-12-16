@@ -54,6 +54,8 @@ void diag_guardar_base(size_t jaulas_presentes);
 void diag_borrar_base(void);
 void diag_borrar_historial(void);
 void diag_prueba_margen(ds2482_t *ds2482);
+// Prueba una por una las jaulas presentes; el resultado sale en prueba_esclavos
+void diag_prueba_esclavos(ds2482_t *ds2482, const dispositivo_t *d, size_t n);
 
 // Publica GIO/DIAG/<IDJ-XXXX>
 void diag_publicar(const dispositivo_t *d, size_t n, uint32_t intentos_ds2482);

@@ -16,6 +16,7 @@
 #include "wifi_component.h"
 #include "idj_restart.h"
 #include "diag_idj.h"
+#include "prueba_esclavos.h"
 
 #define TAG "DIAG"
 
@@ -171,6 +172,13 @@ typedef struct {
 static bool s_hay_prueba = false;
 static uint32_t s_prueba_t_s = 0;
 static prueba_t s_prueba_con_apu, s_prueba_sin_apu;
+
+// Prueba de esclavos
+static bool s_hay_prueba_esc = false;
+static uint32_t s_prueba_esc_t_s = 0;
+static uint32_t s_prueba_esc_dur_ms = 0;
+static size_t s_prueba_esc_n = 0;
+static prueba_esclavo_t s_prueba_esc[MAX_DEVICES];
 
 // Respuesta al último comando
 static char s_respuesta[64] = "";
@@ -521,6 +529,25 @@ void diag_prueba_margen(ds2482_t *ds2482)
     responder(err == ESP_OK ? "TEST terminado" : "TEST terminado, APU sin restaurar");
 }
 
+// ── Prueba de esclavos ─────────────────────────────────────────────────────
+void diag_prueba_esclavos(ds2482_t *ds2482, const dispositivo_t *d, size_t n)
+{
+    int64_t inicio = esp_timer_get_time();
+    s_prueba_esc_n = 0;
+    for (size_t i = 0; i < n && s_prueba_esc_n < MAX_DEVICES; i++) {
+        if (!d[i].presente) continue;
+        prueba_esclavo_t *r = &s_prueba_esc[s_prueba_esc_n++];
+        prueba_esclavo_correr(ds2482, d[i].rom, r);
+        ESP_LOGI(TAG, "Prueba %s: responde %d/%d, lecturas %d/%d, %s",
+                 d[i].rom_str, r->responde, PRUEBA_ESCLAVO_VECES,
+                 r->lecturas_ok, PRUEBA_ESCLAVO_VECES, esclavo_datos_nombre(r->datos));
+    }
+    s_prueba_esc_dur_ms = (uint32_t)((esp_timer_get_time() - inicio) / 1000);
+    s_hay_prueba_esc = true;
+    s_prueba_esc_t_s = ahora_s();
+    responder(s_prueba_esc_n ? "TEST_ESCLAVOS terminado" : "TEST_ESCLAVOS: sin jaulas conectadas");
+}
+
 // ── JSON ───────────────────────────────────────────────────────────────────
 static cJSON *json_ventana(void)
 {
@@ -767,6 +794,28 @@ static cJSON *json_prueba(const prueba_t *p)
     return o;
 }
 
+static cJSON *json_prueba_esclavos(void)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "t_s", s_prueba_esc_t_s);
+    cJSON_AddNumberToObject(o, "duracion_ms", s_prueba_esc_dur_ms);
+    cJSON_AddNumberToObject(o, "veces", PRUEBA_ESCLAVO_VECES);
+    cJSON *a = cJSON_AddArrayToObject(o, "esclavos");
+    for (size_t i = 0; i < s_prueba_esc_n; i++) {
+        const prueba_esclavo_t *r = &s_prueba_esc[i];
+        char t[17];
+        rom_a_texto(r->rom, t);
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddStringToObject(e, "rom", t);
+        cJSON_AddNumberToObject(e, "responde", r->responde);
+        cJSON_AddNumberToObject(e, "lecturas_ok", r->lecturas_ok);
+        cJSON_AddNumberToObject(e, "bits_distintos", r->bits_distintos);
+        cJSON_AddStringToObject(e, "datos", esclavo_datos_nombre(r->datos));
+        cJSON_AddItemToArray(a, e);
+    }
+    return o;
+}
+
 void diag_publicar(const dispositivo_t *d, size_t n, uint32_t intentos_ds2482)
 {
     if (!mqtt_status) return;
@@ -803,6 +852,9 @@ void diag_publicar(const dispositivo_t *d, size_t n, uint32_t intentos_ds2482)
     } else {
         cJSON_AddNullToObject(root, "prueba_margen");
     }
+    // Siempre presente: así la pantalla sabe que este firmware la tiene
+    if (s_hay_prueba_esc) cJSON_AddItemToObject(root, "prueba_esclavos", json_prueba_esclavos());
+    else                  cJSON_AddNullToObject(root, "prueba_esclavos");
 
     if (s_respuesta[0]) {
         cJSON *r = cJSON_AddObjectToObject(root, "respuesta");
